@@ -1,7 +1,5 @@
 import ast
-import hashlib
 import itertools
-import random
 import sys
 from pathlib import Path
 from typing import Any
@@ -104,18 +102,11 @@ class HideNeedle(ast.NodeTransformer):
             return node
 
 
-import sys
-
-
-def generate_needle():
-    seed = random.randrange(0, 100000000)
-    print("seed:", seed)
-
+def probe_needle(seed):
     source = generate(seed, node_limit=10000, depth_limit=6)
 
     for i in itertools.count():
         original_tree = ast.parse(source)
-
         hide_needle = HideNeedle(i)
         needle_tree = hide_needle.visit(original_tree)
 
@@ -125,42 +116,27 @@ def generate_needle():
         try:
             needle_source = unparse(needle_tree)
             compile(needle_source, "<string>", "exec")
-        except:
-            print("skip this needle")
+        except Exception:
             continue
 
         if not contains_one_needle(needle_source):
-            # match 0:
-            #     case needle:
-            # could be generated which can not be reduced to needle
             continue
 
-        try:
-            try_find_needle(needle_source)
-        except:
+        if needle_bug_found(needle_source):
+            return needle_source
 
-            print("minimize")
+    return None
 
-            def checker(source):
-                try:
-                    compile(source, "<string>", "exec")
-                except:
-                    return False
 
-                if needle_count(source) != 1:
-                    return False
-                try:
-                    try_find_needle(source)
-                except:
-                    return True
+def needle_bug_found(source):
+    if not contains_one_needle(source):
+        return False
+    try:
+        try_find_needle(source)
+    except Exception:
+        return True
+    return False
 
-                return False
 
-            new_source = minimize(needle_source, checker)
-            print(new_source)
-            (
-                sample_dir
-                / f"{hashlib.sha256(new_source.encode('utf-8')).hexdigest()}.py"
-            ).write_text(new_source)
-
-            raise ValueError("new sample found")
+def minimize_needle(seed, source):
+    return minimize(source, needle_bug_found)
