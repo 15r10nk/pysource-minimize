@@ -76,6 +76,31 @@ def multiprocessing_context() -> multiprocessing.context.BaseContext:
     return multiprocessing.get_context()
 
 
+def shutdown_executor(executor: ProcessPoolExecutor, *, terminate: bool) -> None:
+    if not terminate:
+        executor.shutdown(wait=True)
+        return
+
+    terminate_workers = getattr(executor, "terminate_workers", None)
+    if terminate_workers is not None:
+        terminate_workers()
+        return
+
+    # Before Python 3.14 there is no public API to terminate executor workers.
+    # Snapshot the handles before the manager cleans up terminated processes.
+    # Avoid cancel_futures, which is unavailable on Python 3.8; the caller
+    # cancels pending futures.
+    processes = (executor._processes or {}).copy()
+    for process in processes.values():
+        try:
+            if process.is_alive():
+                process.terminate()
+        except (ValueError, ProcessLookupError):
+            # The executor's manager may already have closed an exited process.
+            pass
+    executor.shutdown(wait=True)
+
+
 def try_seed(seed: int, quiet: bool = False) -> FoundIssue | None:
     if _found.is_set():
         return None
@@ -244,7 +269,7 @@ if __name__ == "__main__":
                 initargs=(found, kinds),
             )
             interrupted = False
-            failed = False
+            failed = True
             try:
                 seed_stream = itertools.islice(random_seeds(), args.num_seeds)
                 pending = {}
@@ -284,6 +309,7 @@ if __name__ == "__main__":
                                 break
                             if (s := next(seed_stream, None)) is not None:
                                 submit_seed(s)
+                    failed = False
                 except KeyboardInterrupt:
                     found.set()  # signal workers to stop early
                     interrupted = True
@@ -291,12 +317,10 @@ if __name__ == "__main__":
                     print("\nInterrupted.")
                     raise SystemExit(1)
             finally:
-                if (issue is not None or interrupted or failed) and hasattr(
-                    executor, "terminate_workers"
-                ):
-                    executor.terminate_workers()
-                else:
-                    executor.shutdown(wait=False, cancel_futures=True)
+                found.set()
+                shutdown_executor(
+                    executor, terminate=issue is not None or interrupted or failed
+                )
 
         if issue:
             content = minimize_issue_with_progress(issue)

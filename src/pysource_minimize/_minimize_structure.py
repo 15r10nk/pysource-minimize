@@ -401,7 +401,10 @@ class MinimizeStructure(MinimizeBase):
 
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if isinstance(node, ast.AsyncFunctionDef):
-                if self.try_node(node, ast.FunctionDef(**vars(node))):
+                function = ast.copy_location(
+                    ast.FunctionDef(**dict(ast.iter_fields(node))), node
+                )
+                if self.try_node(node, function):
                     return
 
             if self.try_only_minimize(node, node.decorator_list):

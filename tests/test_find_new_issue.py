@@ -139,3 +139,84 @@ def test_seed_replay_saves_and_stages_sample(monkeypatch, tmp_path):
         text=True,
     )
     assert staged.stdout.strip() == sample.relative_to(tmp_path).as_posix()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_shutdown_terminates_running_workers(legacy):
+    import time
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
+
+    class LegacyExecutor(ProcessPoolExecutor):
+        terminate_workers = None
+
+        # Python 3.8 does not accept cancel_futures.
+        def shutdown(self, wait=True):
+            return super().shutdown(wait=wait)
+
+    executor_type = LegacyExecutor if legacy else ProcessPoolExecutor
+    executor = executor_type(max_workers=1, mp_context=finder.multiprocessing_context())
+    future = executor.submit(time.sleep, 30)
+    processes = list(executor._processes.values())
+    try:
+        finder.shutdown_executor(executor, terminate=True)
+        with pytest.raises(BrokenProcessPool):
+            future.result(timeout=5)
+        for process in processes:
+            process.join(timeout=5)
+            assert not process.is_alive()
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.kill()
+                process.join()
+        executor.shutdown(wait=True)
+
+
+def test_shutdown_after_success_supports_python38():
+    from concurrent.futures import ProcessPoolExecutor
+
+    class LegacyExecutor(ProcessPoolExecutor):
+        def shutdown(self, wait=True):
+            return super().shutdown(wait=wait)
+
+    executor = LegacyExecutor(
+        max_workers=1, mp_context=finder.multiprocessing_context()
+    )
+    try:
+        assert executor.submit(abs, -1).result(timeout=5) == 1
+    finally:
+        finder.shutdown_executor(executor, terminate=False)
+
+
+def test_precheck_uses_valid_pytest_arguments(monkeypatch):
+    import runpy
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    real_run = subprocess.run
+    prechecks = []
+
+    def run(command, **kwargs):
+        if command[0] == "git":
+            return subprocess.CompletedProcess(command, 0, stdout="")
+        prechecks.append(command)
+        # Exercise pytest's argument parser without recursively running tests.
+        return real_run(
+            [*command, "--collect-only", str(Path(__file__).resolve())],
+            cwd=kwargs["cwd"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(test_needle, "probe_needle", lambda seed: None)
+    monkeypatch.setattr(
+        sys, "argv", [finder.__file__, "--kind", "needle", "--seed", "123"]
+    )
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(finder.__file__, run_name="__main__")
+    assert result.value.code == 0
+    assert len(prechecks) == 1
