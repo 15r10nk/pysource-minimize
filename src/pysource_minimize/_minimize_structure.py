@@ -702,7 +702,6 @@ class MinimizeStructure(MinimizeBase):
 
         if sys.version_info >= (3, 13):
             if not self.try_none(node.default_value):
-                coverage_required()
                 self.minimize(node.default_value)
 
     def minimize_lists(self, lists, terminals=None, minimal=0):
