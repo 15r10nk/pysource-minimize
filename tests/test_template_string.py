@@ -1,3 +1,4 @@
+import ast
 import sys
 
 import pytest
@@ -9,3 +10,12 @@ from pysource_minimize import minimize
 )
 def test_template_string():
     assert minimize("t'{bug +a } abc'", lambda source: "t'{bug" in source) == "t'{bug}'"
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 14), reason="template strings are a 3.14 feature"
+)
+def test_preserve_interpolation_text_while_minimizing():
+    source = "unused = 1\nt'{\n    value,\n} text'"
+    result = minimize(source, lambda source: "\n    value," in source)
+    assert ast.dump(ast.parse(result)) == ast.dump(ast.parse("t'{\n    value,\n}'"))

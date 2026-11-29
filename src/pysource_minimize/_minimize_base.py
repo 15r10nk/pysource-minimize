@@ -272,18 +272,32 @@ class MinimizeBase:
         if sys.version_info >= (3, 14):
             for n in walk_children_first(tree):
                 if isinstance(n, ast.Interpolation):
-                    f_str = ast.JoinedStr(
-                        [
-                            ast.FormattedValue(
-                                value=n.value, conversion=-1, format_spec=None
-                            )
-                        ]
-                    )
-                    f_str_repr = ast.unparse(f_str)
-                    if f_str_repr.startswith(("f'''", 'f"""')):
-                        n.str = ast.unparse(f_str)[5:-4]  # strip f"""{...}"""
+                    # Keep expression spelling until a value edit makes it stale.
+                    if isinstance(n.str, str):
+                        try:
+                            expression = ast.parse("(" + n.str + "\n)", mode="eval")
+                        except SyntaxError:
+                            pass
+                        else:
+                            if ast.dump(expression.body) == ast.dump(n.value):
+                                continue
+                    # https://github.com/python/cpython/issues/138774
+                    # Interpolation.str=None is supported since 3.14.1 / 3.15.0a2.
+                    if sys.version_info[:3] == (3, 14, 0):
+                        f_str = ast.JoinedStr(
+                            [
+                                ast.FormattedValue(
+                                    value=n.value, conversion=-1, format_spec=None
+                                )
+                            ]
+                        )
+                        f_str_repr = ast.unparse(f_str)
+                        if f_str_repr.startswith(("f'''", 'f"""')):
+                            n.str = f_str_repr[5:-4]  # strip f"""{...}"""
+                        else:
+                            n.str = f_str_repr[3:-2]  # strip f"{...}"
                     else:
-                        n.str = ast.unparse(f_str)[3:-2]  # strip f"{...}"
+                        setattr(n, "str", None)
 
         return tree
 
