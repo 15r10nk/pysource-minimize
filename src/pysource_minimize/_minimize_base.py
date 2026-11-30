@@ -136,7 +136,15 @@ class MinimizeBase:
         self.start(self.original_ast)
 
         try:
-            if not self.checker(self.get_ast(self.original_ast)):
+            initial_tree = self.get_ast(self.original_ast)
+            self._interpolation_values = {}
+            if sys.version_info >= (3, 14):
+                self._interpolation_values = {
+                    n.__index: ast.dump(n.value)
+                    for n in ast.walk(initial_tree)
+                    if isinstance(n, ast.Interpolation)
+                }
+            if not self.checker(initial_tree):
                 raise CouldNotMinimize("checker return False: nothing to minimize here")
 
             self.minimize_stmt(self.original_ast)
@@ -272,15 +280,13 @@ class MinimizeBase:
         if sys.version_info >= (3, 14):
             for n in walk_children_first(tree):
                 if isinstance(n, ast.Interpolation):
-                    # Keep expression spelling until a value edit makes it stale.
-                    if isinstance(n.str, str):
-                        try:
-                            expression = ast.parse("(" + n.str + "\n)", mode="eval")
-                        except SyntaxError:
-                            pass
-                        else:
-                            if ast.dump(expression.body) == ast.dump(n.value):
-                                continue
+                    # Preserve original text, including invalid text under test,
+                    # until an edit changes the interpolation's value.
+                    original_value = self._interpolation_values.get(
+                        getattr(n, "_MinimizeBase__index", None)
+                    )
+                    if original_value == ast.dump(n.value):
+                        continue
                     # https://github.com/python/cpython/issues/138774
                     # Interpolation.str=None is supported since 3.14.1 / 3.15.0a2.
                     if sys.version_info[:3] == (3, 14, 0):
