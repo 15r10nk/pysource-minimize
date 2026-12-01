@@ -302,11 +302,57 @@ class MinimizeStructure(MinimizeBase):
                 else:
                     self.minimize_list(pattern.patterns)
             elif isinstance(pattern, ast.MatchOr):
+                # Hoist shared aliases together: removing one from just one
+                # alternative would leave the alternatives binding different names.
+                aliases = []
+                for alternative in pattern.patterns:
+                    names = {}
+                    while isinstance(alternative, ast.MatchAs) and alternative.pattern:
+                        if alternative.name is not None:
+                            names[alternative.name] = alternative
+                        alternative = alternative.pattern
+                    aliases.append(names)
+
+                groups = [(0, len(aliases))]
+                if len(aliases) > 2:
+                    # Hoisting from just two adjacent alternatives removes one alias:
+                    # (1 as x) | (2 as x) | (3 as x)
+                    # -> ((1 | 2) as x) | (3 as x)
+                    groups.extend((i, i + 2) for i in range(len(aliases) - 1))
+
+                for start, stop in groups:
+                    group_aliases = aliases[start:stop]
+                    for name in group_aliases[0]:
+                        if all(name in names for names in group_aliases):
+                            replacements = {
+                                self.index_of(names[name]): self.index_of(
+                                    names[name].pattern
+                                )
+                                for names in group_aliases
+                            }
+                            replacement = ast.MatchAs(
+                                pattern=ast.MatchOr(
+                                    patterns=pattern.patterns[start:stop]
+                                ),
+                                name=name,
+                            )
+                            if stop - start < len(aliases):
+                                replacement = ast.MatchOr(
+                                    patterns=[
+                                        *pattern.patterns[:start],
+                                        replacement,
+                                        *pattern.patterns[stop:],
+                                    ]
+                                )
+                            replacements[self.index_of(pattern)] = replacement
+                            if self.try_with(replacements):
+                                return
+
                 self.minimize_list(pattern.patterns, minimal=1)
 
             elif isinstance(pattern, ast.MatchAs):
                 if pattern.pattern:
-                    self.try_only(pattern, pattern.pattern)
+                    self.try_only_minimize(pattern, pattern.pattern)
             elif isinstance(pattern, ast.MatchMapping):
                 self.minimize_lists(
                     (pattern.keys, pattern.patterns),

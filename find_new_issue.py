@@ -18,6 +18,7 @@ from random import randrange
 from typing import Any
 from typing import Callable
 
+from rich.console import Console
 from rich.progress import BarColumn
 from rich.progress import MofNCompleteColumn
 from rich.progress import Progress
@@ -140,6 +141,9 @@ def minimize_issue_with_progress(issue: FoundIssue) -> str:
         SpinnerColumn(),
         TextColumn(f"[bold blue]minimize {issue.kind} seed {issue.seed}"),
         TimeElapsedColumn(),
+        console=Console(file=sys.stdout),
+        redirect_stdout=False,
+        redirect_stderr=False,
     ) as progress:
         progress.add_task("", total=None)
         try:

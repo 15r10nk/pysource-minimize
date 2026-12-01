@@ -64,6 +64,10 @@ Documentation = "https://github.com/15r10nk/pysource-minimize#readme"
 Issues = "https://github.com/15r10nk/pysource-minimize/issues"
 Source = "https://github.com/15r10nk/pysource-minimize"
 
+[tool.ty.environment]
+# Analyze modern AST branches in the editor; package support remains >=3.8.
+python-version = "3.14"
+
 [tool.mypy]
 # Sample inputs include deliberately invalid type comments.
 exclude = ["^tests/.*_samples/"]

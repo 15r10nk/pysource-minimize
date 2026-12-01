@@ -223,7 +223,13 @@ class MinimizeBase:
 
             block = is_block(nodes)
 
-            result = list(replace([n.__index for n in nodes]))
+            result = []
+            for node in nodes:
+                if hasattr(node, "_MinimizeBase__index"):
+                    result.extend(replace([node.__index]))
+                else:
+                    # Nodes introduced by a replacement have no original index.
+                    result.append(node)
             result = [e.value if isinstance(e, ValueWrapper) else e for e in result]
 
             if not result and block and name not in ("orelse", "finalbody"):

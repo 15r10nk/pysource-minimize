@@ -144,6 +144,12 @@ def count_nodes(source):
     return sum(v for n, v in node_weights(source))
 
 
+class RemoveOneError(AssertionError):
+    def __init__(self, source):
+        super().__init__("Could not remove exactly one node")
+        self.source = source
+
+
 def try_remove_one(source):
     node_count = count_nodes(source)
 
@@ -175,7 +181,8 @@ def try_remove_one(source):
 
             dump_tree(tree, lambda node: f"w={weights[node]}")
 
-        assert count_nodes(new_source) == node_count - 1
+        if count_nodes(new_source) != node_count - 1:
+            raise RemoveOneError(source)
 
         source = new_source
 
@@ -212,22 +219,26 @@ def test_samples(file):
 
 def probe_remove_one(seed):
     source = generate(seed, node_limit=1000, depth_limit=6)
-    if remove_one_bug_found(source):
-        return source
-    return None
+    return remove_one_failure(source)
 
 
 def remove_one_bug_found(source):
+    return remove_one_failure(source) is not None
+
+
+def remove_one_failure(source):
     try:
         compile(source, "<string>", "exec")
     except Exception:
-        return False
+        return None
 
     try:
         try_remove_one(source)
+    except RemoveOneError as error:
+        return error.source
     except Exception:
-        return True
-    return False
+        return source
+    return None
 
 
 def minimize_remove_one(seed, source):
