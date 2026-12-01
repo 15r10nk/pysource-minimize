@@ -82,7 +82,10 @@ def _minimize_source(
     returns the minimized source
     """
 
-    original_ast = parse(source)
+    try:
+        original_ast = parse(source)
+    except SyntaxError as error:
+        raise CouldNotMinimize("Source code cannot be parsed") from error
 
     def source_checker(new_ast):
         try:
