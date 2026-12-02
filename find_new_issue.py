@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from concurrent.futures import FIRST_COMPLETED
+from concurrent.futures import Future
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import wait
 from dataclasses import dataclass
@@ -91,7 +92,7 @@ def shutdown_executor(executor: ProcessPoolExecutor, *, terminate: bool) -> None
     # Snapshot the handles before the manager cleans up terminated processes.
     # Avoid cancel_futures, which is unavailable on Python 3.8; the caller
     # cancels pending futures.
-    processes = (executor._processes or {}).copy()
+    processes = dict(executor._processes or {})
     for process in processes.values():
         try:
             if process.is_alive():
@@ -109,13 +110,10 @@ def try_seed(seed: int, quiet: bool = False) -> FoundIssue | None:
     stdout = io.StringIO()
     stderr = io.StringIO()
     try:
-        if quiet:
-            stream_context = contextlib.redirect_stdout(stdout)
-            error_context = contextlib.redirect_stderr(stderr)
-        else:
-            stream_context = contextlib.nullcontext()
-            error_context = contextlib.nullcontext()
-        with stream_context, error_context:
+        with contextlib.ExitStack() as stack:
+            if quiet:
+                stack.enter_context(contextlib.redirect_stdout(stdout))
+                stack.enter_context(contextlib.redirect_stderr(stderr))
             result = algorithms[kind].probe(seed)
     except Exception as e:
         output = stdout.getvalue() + stderr.getvalue()
@@ -217,10 +215,10 @@ if __name__ == "__main__":
 
     if args.seed is not None:
         print(f"Testing seed {args.seed}")
-        issue = try_seed(args.seed)
-        if issue:
-            content = minimize_issue(issue)
-            save_sample(issue.kind, content)
+        seed_issue = try_seed(args.seed)
+        if seed_issue:
+            content = minimize_issue(seed_issue)
+            save_sample(seed_issue.kind, content)
         raise SystemExit(0)
     else:
 
@@ -276,7 +274,7 @@ if __name__ == "__main__":
             failed = True
             try:
                 seed_stream = itertools.islice(random_seeds(), args.num_seeds)
-                pending = {}
+                pending: dict[Future[FoundIssue | None], int] = {}
 
                 def submit_seed(seed: int) -> None:
                     pending[executor.submit(try_seed, seed, True)] = seed

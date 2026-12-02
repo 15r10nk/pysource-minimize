@@ -346,7 +346,7 @@ class MinimizeStructure(MinimizeBase):
                                 )
                                 for names in group_aliases
                             }
-                            replacement = ast.MatchAs(
+                            replacement: ast.pattern = ast.MatchAs(
                                 pattern=ast.MatchOr(
                                     patterns=pattern.patterns[start:stop]
                                 ),
