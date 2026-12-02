@@ -1,4 +1,3 @@
-### Fixed
+### Added
 
-- Minimize shared aliases in match alternatives even when they appear in different nesting orders.
-- Group adjacent match alternatives to remove a single shared alias when there are more than two alternatives.
+- Simplify shared `as` bindings across match alternatives, including differently nested bindings and patterns with more than two alternatives.

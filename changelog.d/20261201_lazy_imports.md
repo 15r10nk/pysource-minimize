@@ -1,3 +1,3 @@
-### Fixed
+### Added
 
-- Try removing `lazy` from Python 3.15 imports while preserving it when required by the checker.
+- Minimize Python 3.15 lazy imports to regular imports when the checker still reproduces the failure.
