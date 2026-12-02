@@ -5,10 +5,10 @@ from typing import Any
 
 if sys.version_info >= (3, 9):
     _BaseUnparser: Any
-    if sys.version_info >= (3, 15):
-        _BaseUnparser = importlib.import_module("_ast_unparse").Unparser
-    else:
+    if hasattr(ast, "_Unparser"):
         _BaseUnparser = getattr(ast, "_Unparser")
+    else:
+        _BaseUnparser = importlib.import_module("_ast_unparse").Unparser
 
     class _Unparser(_BaseUnparser):
         def visit_withitem(self, node):

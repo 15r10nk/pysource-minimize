@@ -131,6 +131,12 @@ class MinimizeBase:
         for i, node in enumerate(ast.walk(self.original_ast)):
             node.__index = i
 
+        self._nodes_by_index = {
+            node.__index: node for node in ast.walk(self.original_ast)
+        }
+        if TESTING:
+            assert len(self._nodes_by_index) == self.nodes_of(self.original_ast)
+
         self.replaced = {}
 
         self.start(self.original_ast)
@@ -160,102 +166,79 @@ class MinimizeBase:
     def get_ast(self, node, replaced={}):
         replaced = {**self.replaced, **replaced}
 
-        tmp_ast = copy.deepcopy(node)
-        node_map = {n.__index: n for n in ast.walk(tmp_ast)}
-
-        if TESTING:
-            for a, b in zip(ast.walk(tmp_ast), ast.walk(node)):
-                assert a.__index == b.__index
-
-            unique__index = {}
-            for n in ast.walk(tmp_ast):
-                assert n.__index not in unique__index, (n, unique__index[n.__index])
-                unique__index[n.__index] = n
-
-            for node in ast.walk(tmp_ast):
-                for field in node._fields:
-                    assert hasattr(
-                        node, field
-                    ), f"{node.__class__.__name__}.{field} is not defined"
-
-        def replaced_node(node):
-            if not isinstance(node, ast.AST):
-                return node
-            if not hasattr(node, "_MinimizeBase__index"):
-                return node
-            i = node.__index
+        def resolve(i):
             while i in replaced:
-                i = replaced[i]
-                assert isinstance(i, (int, type(None), ast.AST)), (node, i)
-            if i is None:
-                return None
-            if isinstance(i, ValueWrapper):
-                return i.value
-            if isinstance(i, ast.AST):
-                return i
-            result = node_map[i]
+                replacement = replaced[i]
+                if not isinstance(replacement, int):
+                    return replacement
+                i = replacement
+            return self._nodes_by_index[i]
 
-            if isinstance(result, ValueWrapper):
-                result = result.value
+        def expand(i):
+            replacement = resolve(i)
+            if isinstance(replacement, list):
+                for child in replacement:
+                    yield from expand(child)
+            else:
+                yield replacement
 
-            return result
-
-        def replaced_nodes(nodes, name):
-            def replace(l):
-                for i in l:
-                    if i not in replaced:
-                        yield node_map[i]
-                    else:
-                        next_i = replaced[i]
-                        if isinstance(next_i, int):
-                            yield from replace([next_i])
-                        elif isinstance(next_i, list):
-                            yield from replace(next_i)
-                        elif isinstance(next_i, ast.AST):
-                            yield next_i
-                        elif next_i is None:
-                            yield None
-                        else:
-                            raise TypeError(type(next_i))
-
-            if not all(isinstance(n, ast.AST) for n in nodes):
-                return nodes
-
-            block = is_block(nodes)
-
+        def rebuild_list(nodes, name, apply_replacements=True):
+            block = apply_replacements and is_block(nodes)
+            indexed = apply_replacements and all(
+                isinstance(child, ast.AST) for child in nodes
+            )
             result = []
-            for node in nodes:
-                if hasattr(node, "_MinimizeBase__index"):
-                    result.extend(replace([node.__index]))
+            for child in nodes:
+                if indexed and hasattr(child, "_MinimizeBase__index"):
+                    result.extend(rebuild(value) for value in expand(child.__index))
                 else:
-                    # Nodes introduced by a replacement have no original index.
-                    result.append(node)
-            result = [e.value if isinstance(e, ValueWrapper) else e for e in result]
+                    result.append(rebuild(child))
 
             if not result and block and name not in ("orelse", "finalbody"):
                 return [ast.Pass()]
 
             if block:
-                result = [ast.Expr(r) if isinstance(r, ast.expr) else r for r in result]
+                result = [
+                    ast.Expr(value=value) if isinstance(value, ast.expr) else value
+                    for value in result
+                ]
 
             return result
 
-        def map_node(node):
-            for name, child in ast.iter_fields(node):
-                if (
-                    hasattr(node, "_MinimizeBase__index")
-                    and (node.__index, name) in replaced
-                ):
-                    setattr(node, name, replaced[(node.__index, name)])
-                elif isinstance(child, list):
-                    setattr(node, name, replaced_nodes(child, name))
-                else:
-                    setattr(node, name, replaced_node(child))
-            for child in ast.iter_child_nodes(node):
-                map_node(child)
+        def rebuild(node):
+            if isinstance(node, ValueWrapper):
+                return copy.deepcopy(node.value)
+            if not isinstance(node, ast.AST):
+                return copy.deepcopy(node)
 
-        # TODO: this could be optimized (copy all, reduce) -> (generate new ast nodes)
-        map_node(tmp_ast)
+            fields = {}
+            index = getattr(node, "_MinimizeBase__index", None)
+            for name, child in ast.iter_fields(node):
+                key = (index, name)
+                if key in replaced:
+                    child = replaced[key]
+                    fields[name] = (
+                        rebuild_list(child, name, apply_replacements=False)
+                        if isinstance(child, list)
+                        else rebuild(child)
+                    )
+                elif isinstance(child, list):
+                    fields[name] = rebuild_list(child, name)
+                else:
+                    if hasattr(child, "_MinimizeBase__index"):
+                        child = resolve(child.__index)
+                        assert not isinstance(child, list)
+                    fields[name] = rebuild(child)
+
+            # Build only surviving nodes. Keep locations, stable indices and
+            # custom metadata, without sharing mutable state with the checker.
+            result = type(node)(**fields)
+            for name, value in vars(node).items():
+                if name not in node._fields:
+                    setattr(result, name, copy.deepcopy(value))
+            return result
+
+        tmp_ast = rebuild(node)
 
         if TESTING:
             for node in ast.walk(tmp_ast):

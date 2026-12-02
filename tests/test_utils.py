@@ -1,9 +1,22 @@
 import ast
+import subprocess
+import sys
 
 import pytest
 from pysource_minimize import minimize
 from pysource_minimize._utils import parse
 from pysource_minimize._utils import unparse
+
+
+def test_import_without_preloading_unparser():
+    # pytest or another import can initialize ast._Unparser and hide an
+    # incompatible lookup of the lazily loaded unparser in a fresh process.
+    subprocess.run(
+        [sys.executable, "-c", "import pysource_minimize"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 def with_source(items, is_async):
