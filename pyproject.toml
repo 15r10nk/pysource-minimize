@@ -2,6 +2,9 @@
 build-backend = "hatchling.build"
 requires = ["hatchling"]
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/pysource_minimize"]
+
 [project]
 authors = [
   {name = "Frank Hoffmann", email = "15r10nk@polarbit.de"}
@@ -16,6 +19,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Programming Language :: Python :: Implementation :: CPython",
   "Programming Language :: Python :: Implementation :: PyPy"
 ]
@@ -63,6 +67,10 @@ pysource-minimize = "pysource_minimize.__main__:main"
 Documentation = "https://github.com/15r10nk/pysource-minimize#readme"
 Issues = "https://github.com/15r10nk/pysource-minimize/issues"
 Source = "https://github.com/15r10nk/pysource-minimize"
+
+[tool.ty.environment]
+# Analyze modern AST branches in the editor; package support remains >=3.8.
+python-version = "3.14"
 
 [tool.mypy]
 # Sample inputs include deliberately invalid type comments.
@@ -132,7 +140,7 @@ default-args = ["tests"]
 scripts.run = "coverage run -m pytest {args}"
 
 [[tool.hatch.envs.hatch-test.matrix]]
-python = ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+python = ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
 
 
 

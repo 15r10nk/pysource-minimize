@@ -1,5 +1,6 @@
 import ast
 import sys
+from typing import Union
 
 from ._minimize_base import arguments
 from ._minimize_base import coverage_required
@@ -221,8 +222,24 @@ class MinimizeStructure(MinimizeBase):
                         return
 
             if isinstance(node, ast.DictComp):
-                if self.try_node(node, ast.Dict(keys=[node.key], values=[node.value])):
+                if node.value is None:
+                    # {**a for a in d} -> {**a}
+                    literal = ast.Dict(keys=[None], values=[node.key])
+                else:
+                    literal = ast.Dict(keys=[node.key], values=[node.value])
+                if self.try_node(node, literal):
                     return
+
+                if node.value is None:
+                    # {**a for a in d} -> {*a for a in d}
+                    if self.try_node(
+                        node,
+                        ast.SetComp(
+                            elt=ast.Starred(value=node.key, ctx=ast.Load()),
+                            generators=node.generators,
+                        ),
+                    ):
+                        return
 
             if isinstance(node, ast.ListComp):
                 if self.try_node(node, ast.List(elts=[node.elt], ctx=ast.Load())):
@@ -302,11 +319,55 @@ class MinimizeStructure(MinimizeBase):
                 else:
                     self.minimize_list(pattern.patterns)
             elif isinstance(pattern, ast.MatchOr):
+                # Hoist shared aliases together: removing one from just one
+                # alternative would leave the alternatives binding different names.
+                aliases = []
+                for alternative in pattern.patterns:
+                    names = {}
+                    while isinstance(alternative, ast.MatchAs) and alternative.pattern:
+                        if alternative.name is not None:
+                            names[alternative.name] = alternative
+                        alternative = alternative.pattern
+                    aliases.append(names)
+
+                groups = [(0, len(aliases))]
+                if len(aliases) > 2:
+                    # Hoisting from just two adjacent alternatives removes one alias:
+                    # (1 as x) | (2 as x) | (3 as x)
+                    # -> ((1 | 2) as x) | (3 as x)
+                    groups.extend((i, i + 2) for i in range(len(aliases) - 1))
+
+                for start, stop in groups:
+                    group_aliases = aliases[start:stop]
+                    for name in group_aliases[0]:
+                        if all(name in names for names in group_aliases):
+                            replacements: dict[int, Union[int, ast.pattern]] = {
+                                id(names[name]): id(names[name].pattern)
+                                for names in group_aliases
+                            }
+                            replacement: ast.pattern = ast.MatchAs(
+                                pattern=ast.MatchOr(
+                                    patterns=pattern.patterns[start:stop]
+                                ),
+                                name=name,
+                            )
+                            if stop - start < len(aliases):
+                                replacement = ast.MatchOr(
+                                    patterns=[
+                                        *pattern.patterns[:start],
+                                        replacement,
+                                        *pattern.patterns[stop:],
+                                    ]
+                                )
+                            replacements[id(pattern)] = replacement
+                            if self.try_with(replacements):
+                                return
+
                 self.minimize_list(pattern.patterns, minimal=1)
 
             elif isinstance(pattern, ast.MatchAs):
                 if pattern.pattern:
-                    self.try_only(pattern, pattern.pattern)
+                    self.try_only_minimize(pattern, pattern.pattern)
             elif isinstance(pattern, ast.MatchMapping):
                 self.minimize_lists(
                     (pattern.keys, pattern.patterns),
@@ -401,7 +462,10 @@ class MinimizeStructure(MinimizeBase):
 
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if isinstance(node, ast.AsyncFunctionDef):
-                if self.try_node(node, ast.FunctionDef(**vars(node))):
+                function = ast.copy_location(
+                    ast.FunctionDef(**dict(ast.iter_fields(node))), node
+                )
+                if self.try_node(node, function):
                     return
 
             if self.try_only_minimize(node, node.decorator_list):
@@ -675,6 +739,8 @@ class MinimizeStructure(MinimizeBase):
                 return
 
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            if getattr(node, "is_lazy", False):
+                self.try_attr(node, "is_lazy", 0)
             self.minimize_list(node.names, lambda e: None, 1)
 
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
@@ -702,7 +768,6 @@ class MinimizeStructure(MinimizeBase):
 
         if sys.version_info >= (3, 13):
             if not self.try_none(node.default_value):
-                coverage_required()
                 self.minimize(node.default_value)
 
     def minimize_lists(self, lists, terminals=None, minimal=0):

@@ -3,6 +3,7 @@ from unittest.mock import Mock
 import pytest
 from inline_snapshot import snapshot
 from inline_snapshot.extra import raises
+from pysource_minimize import CouldNotMinimize
 from pysource_minimize import minimize
 
 
@@ -50,3 +51,12 @@ def test_minimize_preserves_value_error_from_checker():
         minimize("x = 1", checker)
 
     assert exc_info.value is error
+
+
+@pytest.mark.parametrize("source", ["(", "f'{{x}'"])
+@pytest.mark.parametrize("compilable", [True, False])
+def test_minimize_rejects_unparsable_source(source, compilable):
+    with pytest.raises(CouldNotMinimize, match="Source code cannot be parsed") as error:
+        minimize(source, lambda code: True, compilable=compilable)
+
+    assert isinstance(error.value.__cause__, SyntaxError)

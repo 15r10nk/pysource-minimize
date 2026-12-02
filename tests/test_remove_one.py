@@ -1,6 +1,4 @@
 import ast
-import hashlib
-import random
 import sys
 from pathlib import Path
 
@@ -60,7 +58,13 @@ def node_weights(source):
         if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
             result = 0
         if isinstance(node, (ast.DictComp)):
-            result = -2
+            # Unpacking comprehensions ({**d for d in ds}, Python 3.15+)
+            # have only one expression instead of a key/value pair.
+            result = -1 if node.value is None else -2
+            if node.value is None:
+                # Expose missing unpacking reductions: replacing
+                # `{**0 for a in d}` with `a` must remove more than one unit.
+                result += 3
         if isinstance(node, ast.comprehension):
             # removing comrehension removes variable and iterable
             result = -1
@@ -105,6 +109,10 @@ def node_weights(source):
         if isinstance(node, (ast.Nonlocal, ast.Global)):
             result = len(node.names)
 
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            # Removing `lazy` is a separate single-step reduction.
+            result += int(bool(getattr(node, "is_lazy", False)))
+
         # match
         if sys.version_info >= (3, 10):
             if isinstance(node, ast.MatchValue):
@@ -146,6 +154,12 @@ def count_nodes(source):
     return sum(v for n, v in node_weights(source))
 
 
+class RemoveOneError(AssertionError):
+    def __init__(self, source):
+        super().__init__("Could not remove exactly one node")
+        self.source = source
+
+
 def try_remove_one(source):
     node_count = count_nodes(source)
 
@@ -177,7 +191,8 @@ def try_remove_one(source):
 
             dump_tree(tree, lambda node: f"w={weights[node]}")
 
-        assert count_nodes(new_source) == node_count - 1
+        if count_nodes(new_source) != node_count - 1:
+            raise RemoveOneError(source)
 
         source = new_source
 
@@ -212,29 +227,29 @@ def test_samples(file):
     try_remove_one(source)
 
 
-def generate_remove_one():
-    seed = random.randrange(0, 100000000)
-
+def probe_remove_one(seed):
     source = generate(seed, node_limit=1000, depth_limit=6)
+    return remove_one_failure(source)
+
+
+def remove_one_bug_found(source):
+    return remove_one_failure(source) is not None
+
+
+def remove_one_failure(source):
+    try:
+        compile(source, "<string>", "exec")
+    except Exception:
+        return None
 
     try:
         try_remove_one(source)
-    except:
+    except RemoveOneError as error:
+        return error.source
+    except Exception:
+        return source
+    return None
 
-        # find minimal source where it is not possible to remove one "node"
 
-        def checker(source):
-            try:
-                try_remove_one(source)
-            except Exception as e:
-                return True
-
-            return False
-
-        min_source = minimize(source, checker)
-
-        (
-            sample_dir / f"{hashlib.sha256(min_source.encode('utf-8')).hexdigest()}.py"
-        ).write_text(min_source)
-
-        raise ValueError("new sample found")
+def minimize_remove_one(seed, source):
+    return minimize(source, remove_one_bug_found)

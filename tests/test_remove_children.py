@@ -1,6 +1,4 @@
 import ast
-import hashlib
-import random
 import sys
 from pathlib import Path
 from typing import Optional
@@ -139,27 +137,25 @@ def test_samples(file):
     try_remove_children(source)
 
 
-def generate_remove_children():
-    seed = random.randrange(0, 100000000)
-
+def probe_remove_children(seed):
     source = generate(seed, node_limit=1000, depth_limit=6)
+    if remove_children_bug_found(source):
+        return source
+    return None
+
+
+def remove_children_bug_found(source):
+    try:
+        compile(source, "<string>", "exec")
+    except Exception:
+        return False
 
     try:
         try_remove_children(source)
-    except:
+    except Exception:
+        return True
+    return False
 
-        def checker(source):
-            try:
-                try_remove_children(source)
-            except Exception as e:
-                return True
 
-            return False
-
-        min_source = minimize(source, checker)
-
-        (
-            sample_dir / f"{hashlib.sha256(min_source.encode('utf-8')).hexdigest()}.py"
-        ).write_text(min_source)
-
-        raise ValueError("new sample found")
+def minimize_remove_children(seed, source):
+    return minimize(source, remove_children_bug_found)

@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier
-_commit: v0.5.0
+_commit: v0.6.1
 _src_path: git@github.com:15r10nk/project-template.git
 author_email: 15r10nk@polarbit.de
 author_name: Frank Hoffmann
@@ -22,6 +22,7 @@ python_versions:
 - '3.12'
 - '3.13'
 - '3.14'
+- '3.15'
 show_project_logo: false
 test_lowest_deps: false
 use_mkdocs: false

@@ -15,12 +15,6 @@ def is_block(nodes):
     )
 
 
-def walk_children_first(node):
-    for e in ast.iter_child_nodes(node):
-        yield from walk_children_first(e)
-        yield e
-
-
 if sys.version_info < (3, 13):
     ast_const_types = (ast.Constant, ast.NameConstant)
 else:
@@ -106,8 +100,17 @@ class MinimizeBase:
 
         self.original_nodes_number = self.nodes_of(self.original_ast)
 
+        # Capture clean values before wrapping optional fields. Rebuilt nodes
+        # have different identities, so compare values while rebuilding them.
+        self._interpolation_values = {}
+        if sys.version_info >= (3, 14):
+            self._interpolation_values = {
+                id(node): ast.dump(node.value)
+                for node in ast.walk(self.original_ast)
+                if isinstance(node, ast.Interpolation)
+            }
+
         def wrap(value):
-            nonlocal i
             if isinstance(value, ast.AST):
                 return value
             elif isinstance(value, list):
@@ -128,15 +131,18 @@ class MinimizeBase:
                 ]:
                     setattr(node, name, wrap(value))
 
-        for i, node in enumerate(ast.walk(self.original_ast)):
-            node.__index = i
+        # Retain the source nodes for as long as their IDs are used in mappings.
+        self._nodes_by_id = {id(node): node for node in ast.walk(self.original_ast)}
+        if TESTING:
+            assert len(self._nodes_by_id) == self.nodes_of(self.original_ast)
 
         self.replaced = {}
 
         self.start(self.original_ast)
 
         try:
-            if not self.checker(self.get_ast(self.original_ast)):
+            initial_tree = self.get_ast(self.original_ast)
+            if not self.checker(initial_tree):
                 raise CouldNotMinimize("checker return False: nothing to minimize here")
 
             self.minimize_stmt(self.original_ast)
@@ -146,102 +152,86 @@ class MinimizeBase:
     def start(self, ast: ast.AST):
         pass
 
-    def index_of(self, node):
-        return node.__index
-
     def get_ast(self, node, replaced={}):
         replaced = {**self.replaced, **replaced}
 
-        tmp_ast = copy.deepcopy(node)
-        node_map = {n.__index: n for n in ast.walk(tmp_ast)}
+        def resolve(node_id):
+            while node_id in replaced:
+                replacement = replaced[node_id]
+                if not isinstance(replacement, int):
+                    return replacement
+                node_id = replacement
+            return self._nodes_by_id[node_id]
 
-        if TESTING:
-            for a, b in zip(ast.walk(tmp_ast), ast.walk(node)):
-                assert a.__index == b.__index
+        def expand(node_id):
+            replacement = resolve(node_id)
+            if isinstance(replacement, list):
+                for child in replacement:
+                    yield from expand(child)
+            else:
+                yield replacement
 
-            unique__index = {}
-            for n in ast.walk(tmp_ast):
-                assert n.__index not in unique__index, (n, unique__index[n.__index])
-                unique__index[n.__index] = n
-
-            for node in ast.walk(tmp_ast):
-                for field in node._fields:
-                    assert hasattr(
-                        node, field
-                    ), f"{node.__class__.__name__}.{field} is not defined"
-
-        def replaced_node(node):
-            if not isinstance(node, ast.AST):
-                return node
-            if not hasattr(node, "_MinimizeBase__index"):
-                return node
-            i = node.__index
-            while i in replaced:
-                i = replaced[i]
-                assert isinstance(i, (int, type(None), ast.AST)), (node, i)
-            if i is None:
-                return None
-            if isinstance(i, ValueWrapper):
-                return i.value
-            if isinstance(i, ast.AST):
-                return i
-            result = node_map[i]
-
-            if isinstance(result, ValueWrapper):
-                result = result.value
-
-            return result
-
-        def replaced_nodes(nodes, name):
-            def replace(l):
-                for i in l:
-                    if i not in replaced:
-                        yield node_map[i]
-                    else:
-                        next_i = replaced[i]
-                        if isinstance(next_i, int):
-                            yield from replace([next_i])
-                        elif isinstance(next_i, list):
-                            yield from replace(next_i)
-                        elif isinstance(next_i, ast.AST):
-                            yield next_i
-                        elif next_i is None:
-                            yield None
-                        else:
-                            raise TypeError(type(next_i))
-
-            if not all(isinstance(n, ast.AST) for n in nodes):
-                return nodes
-
-            block = is_block(nodes)
-
-            result = list(replace([n.__index for n in nodes]))
-            result = [e.value if isinstance(e, ValueWrapper) else e for e in result]
+        def rebuild_list(nodes, name, apply_replacements=True):
+            block = apply_replacements and is_block(nodes)
+            replace_items = apply_replacements and all(
+                isinstance(child, ast.AST) for child in nodes
+            )
+            result = []
+            for child in nodes:
+                if replace_items and id(child) in self._nodes_by_id:
+                    result.extend(rebuild(value) for value in expand(id(child)))
+                else:
+                    result.append(rebuild(child))
 
             if not result and block and name not in ("orelse", "finalbody"):
                 return [ast.Pass()]
 
             if block:
-                result = [ast.Expr(r) if isinstance(r, ast.expr) else r for r in result]
+                result = [
+                    ast.Expr(value=value) if isinstance(value, ast.expr) else value
+                    for value in result
+                ]
 
             return result
 
-        def map_node(node):
-            for name, child in ast.iter_fields(node):
-                if (
-                    hasattr(node, "_MinimizeBase__index")
-                    and (node.__index, name) in replaced
-                ):
-                    setattr(node, name, replaced[(node.__index, name)])
-                elif isinstance(child, list):
-                    setattr(node, name, replaced_nodes(child, name))
-                else:
-                    setattr(node, name, replaced_node(child))
-            for child in ast.iter_child_nodes(node):
-                map_node(child)
+        def rebuild(node):
+            if isinstance(node, ValueWrapper):
+                return copy.deepcopy(node.value)
+            if not isinstance(node, ast.AST):
+                return copy.deepcopy(node)
 
-        # TODO: this could be optimized (copy all, reduce) -> (generate new ast nodes)
-        map_node(tmp_ast)
+            fields = {}
+            node_id = id(node)
+            for name, child in ast.iter_fields(node):
+                key = (node_id, name)
+                if key in replaced:
+                    child = replaced[key]
+                    fields[name] = (
+                        rebuild_list(child, name, apply_replacements=False)
+                        if isinstance(child, list)
+                        else rebuild(child)
+                    )
+                elif isinstance(child, list):
+                    fields[name] = rebuild_list(child, name)
+                else:
+                    if id(child) in self._nodes_by_id:
+                        child = resolve(id(child))
+                        assert not isinstance(child, list)
+                    fields[name] = rebuild(child)
+
+            # Build only surviving nodes. Keep locations and
+            # custom metadata, without sharing mutable state with the checker.
+            result = type(node)(**fields)
+            for name, value in vars(node).items():
+                if name not in node._fields:
+                    setattr(result, name, copy.deepcopy(value))
+            if sys.version_info >= (3, 14) and isinstance(result, ast.Interpolation):
+                self._update_interpolation(
+                    result, self._interpolation_values.get(node_id)
+                )
+            return result
+
+        tmp_ast = rebuild(node)
 
         if TESTING:
             for node in ast.walk(tmp_ast):
@@ -268,24 +258,32 @@ class MinimizeBase:
     def get_current_tree(self, replaced):
         tree = self.get_ast(self.original_ast, replaced)
         ast.fix_missing_locations(tree)
-
-        if sys.version_info >= (3, 14):
-            for n in walk_children_first(tree):
-                if isinstance(n, ast.Interpolation):
-                    f_str = ast.JoinedStr(
-                        [
-                            ast.FormattedValue(
-                                value=n.value, conversion=-1, format_spec=None
-                            )
-                        ]
-                    )
-                    f_str_repr = ast.unparse(f_str)
-                    if f_str_repr.startswith(("f'''", 'f"""')):
-                        n.str = ast.unparse(f_str)[5:-4]  # strip f"""{...}"""
-                    else:
-                        n.str = ast.unparse(f_str)[3:-2]  # strip f"{...}"
-
         return tree
+
+    if sys.version_info >= (3, 14):
+
+        def _update_interpolation(self, node: ast.Interpolation, original_value):
+            # Preserve original text, including invalid text under test,
+            # until an edit changes the interpolation's value.
+            if original_value == ast.dump(node.value):
+                return
+            # https://github.com/python/cpython/issues/138774
+            # Interpolation.str=None is supported since 3.14.1 / 3.15.0a2.
+            if sys.version_info[:3] == (3, 14, 0):
+                f_str = ast.JoinedStr(
+                    [
+                        ast.FormattedValue(
+                            value=node.value, conversion=-1, format_spec=None
+                        )
+                    ]
+                )
+                f_str_repr = ast.unparse(f_str)
+                if f_str_repr.startswith(("f'''", 'f"""')):
+                    node.str = f_str_repr[5:-4]  # strip f"""{...}"""
+                else:
+                    node.str = f_str_repr[3:-2]  # strip f"{...}"
+            else:
+                setattr(node, "str", None)
 
     @staticmethod
     def nodes_of(tree):
@@ -327,28 +325,28 @@ class MinimizeBase:
         return valid_minimization
 
     def try_attr(self, node, attr_name, new_attr):
-        return self.try_with({(node.__index, attr_name): new_attr})
+        return self.try_with({(id(node), attr_name): new_attr})
 
     def try_node(self, old_node, new_node):
-        return self.try_with({old_node.__index: new_node})
+        return self.try_with({id(old_node): new_node})
 
     def try_without(self, nodes):
-        return self.try_with({n.__index: [] for n in nodes})
+        return self.try_with({id(n): [] for n in nodes})
 
     def try_none(self, node):
         if node is None:
             return True
-        return self.try_with({node.__index: None})
+        return self.try_with({id(node): None})
 
     def try_only(self, node, *children) -> bool:
         for child in children:
             if isinstance(child, list):
-                if self.try_with({node.__index: [c.__index for c in child]}):
+                if self.try_with({id(node): [id(c) for c in child]}):
                     return True
             elif child is None:
                 continue
             else:
-                if self.try_with({node.__index: child.__index}):
+                if self.try_with({id(node): id(child)}):
                     return True
         return False
 
