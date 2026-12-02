@@ -1142,7 +1142,7 @@ wheels = [
 
 [[package]]
 name = "pysource-minimize"
-version = "0.11.0"
+version = "0.11.1"
 source = { editable = "." }
 dependencies = [
     { name = "astunparse", marker = "python_full_version < '3.9'" },
