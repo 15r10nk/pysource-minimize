@@ -1,4 +1,25 @@
 
+<a id='changelog-0.11.1'></a>
+# 0.11.1 — 2026-12-02
+
+## Added
+
+- Support Python 3.15.
+
+- Minimize Python 3.15 lazy imports to regular imports when the checker still reproduces the failure.
+
+- Simplify shared `as` bindings across match alternatives, including differently nested bindings and patterns with more than two alternatives.
+
+- Reduce Python 3.15 dictionary unpacking comprehensions to dictionary displays or starred set comprehensions.
+
+## Changed
+
+- Improve minimization performance and reduce memory usage, especially for large inputs.
+
+## Fixed
+
+- Preserve tuple-valued context managers when unparsing `with` and `async with`, working around CPython's loss of required parentheses.
+
 <a id='changelog-0.11.0'></a>
 # 0.11.0 — 2026-11-06
 
