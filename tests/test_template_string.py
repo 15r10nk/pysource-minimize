@@ -26,8 +26,9 @@ def test_preserve_interpolation_text_while_minimizing():
     sys.version_info < (3, 14), reason="template strings are a 3.14 feature"
 )
 @pytest.mark.parametrize("text", ["", " ", "# comment", "lambda: 0", "x:=0", None])
-def test_minimize_ast_preserves_original_interpolation_text(text):
-    tree = ast.parse("t'{()}'")
+@pytest.mark.parametrize("expression", ["()", "{**value}", "(lambda *, x: x)"])
+def test_minimize_ast_preserves_original_interpolation_text(text, expression):
+    tree = ast.parse("t'{" + expression + "}'")
     tree.body[0].value.values[0].str = text
     original = ast.dump(tree)
     result = minimize_ast(tree, lambda candidate: ast.dump(candidate) == original)

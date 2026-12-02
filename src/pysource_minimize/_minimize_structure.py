@@ -1,5 +1,6 @@
 import ast
 import sys
+from typing import Union
 
 from ._minimize_base import arguments
 from ._minimize_base import coverage_required
@@ -340,10 +341,8 @@ class MinimizeStructure(MinimizeBase):
                     group_aliases = aliases[start:stop]
                     for name in group_aliases[0]:
                         if all(name in names for names in group_aliases):
-                            replacements = {
-                                self.index_of(names[name]): self.index_of(
-                                    names[name].pattern
-                                )
+                            replacements: dict[int, Union[int, ast.pattern]] = {
+                                id(names[name]): id(names[name].pattern)
                                 for names in group_aliases
                             }
                             replacement: ast.pattern = ast.MatchAs(
@@ -360,7 +359,7 @@ class MinimizeStructure(MinimizeBase):
                                         *pattern.patterns[stop:],
                                     ]
                                 )
-                            replacements[self.index_of(pattern)] = replacement
+                            replacements[id(pattern)] = replacement
                             if self.try_with(replacements):
                                 return
 

@@ -15,12 +15,6 @@ def is_block(nodes):
     )
 
 
-def walk_children_first(node):
-    for e in ast.iter_child_nodes(node):
-        yield from walk_children_first(e)
-        yield e
-
-
 if sys.version_info < (3, 13):
     ast_const_types = (ast.Constant, ast.NameConstant)
 else:
@@ -106,8 +100,17 @@ class MinimizeBase:
 
         self.original_nodes_number = self.nodes_of(self.original_ast)
 
+        # Capture clean values before wrapping optional fields. Rebuilt nodes
+        # have different identities, so compare values while rebuilding them.
+        self._interpolation_values = {}
+        if sys.version_info >= (3, 14):
+            self._interpolation_values = {
+                id(node): ast.dump(node.value)
+                for node in ast.walk(self.original_ast)
+                if isinstance(node, ast.Interpolation)
+            }
+
         def wrap(value):
-            nonlocal i
             if isinstance(value, ast.AST):
                 return value
             elif isinstance(value, list):
@@ -128,14 +131,10 @@ class MinimizeBase:
                 ]:
                     setattr(node, name, wrap(value))
 
-        for i, node in enumerate(ast.walk(self.original_ast)):
-            node.__index = i
-
-        self._nodes_by_index = {
-            node.__index: node for node in ast.walk(self.original_ast)
-        }
+        # Retain the source nodes for as long as their IDs are used in mappings.
+        self._nodes_by_id = {id(node): node for node in ast.walk(self.original_ast)}
         if TESTING:
-            assert len(self._nodes_by_index) == self.nodes_of(self.original_ast)
+            assert len(self._nodes_by_id) == self.nodes_of(self.original_ast)
 
         self.replaced = {}
 
@@ -143,13 +142,6 @@ class MinimizeBase:
 
         try:
             initial_tree = self.get_ast(self.original_ast)
-            self._interpolation_values = {}
-            if sys.version_info >= (3, 14):
-                self._interpolation_values = {
-                    n.__index: ast.dump(n.value)
-                    for n in ast.walk(initial_tree)
-                    if isinstance(n, ast.Interpolation)
-                }
             if not self.checker(initial_tree):
                 raise CouldNotMinimize("checker return False: nothing to minimize here")
 
@@ -160,22 +152,19 @@ class MinimizeBase:
     def start(self, ast: ast.AST):
         pass
 
-    def index_of(self, node):
-        return node.__index
-
     def get_ast(self, node, replaced={}):
         replaced = {**self.replaced, **replaced}
 
-        def resolve(i):
-            while i in replaced:
-                replacement = replaced[i]
+        def resolve(node_id):
+            while node_id in replaced:
+                replacement = replaced[node_id]
                 if not isinstance(replacement, int):
                     return replacement
-                i = replacement
-            return self._nodes_by_index[i]
+                node_id = replacement
+            return self._nodes_by_id[node_id]
 
-        def expand(i):
-            replacement = resolve(i)
+        def expand(node_id):
+            replacement = resolve(node_id)
             if isinstance(replacement, list):
                 for child in replacement:
                     yield from expand(child)
@@ -184,13 +173,13 @@ class MinimizeBase:
 
         def rebuild_list(nodes, name, apply_replacements=True):
             block = apply_replacements and is_block(nodes)
-            indexed = apply_replacements and all(
+            replace_items = apply_replacements and all(
                 isinstance(child, ast.AST) for child in nodes
             )
             result = []
             for child in nodes:
-                if indexed and hasattr(child, "_MinimizeBase__index"):
-                    result.extend(rebuild(value) for value in expand(child.__index))
+                if replace_items and id(child) in self._nodes_by_id:
+                    result.extend(rebuild(value) for value in expand(id(child)))
                 else:
                     result.append(rebuild(child))
 
@@ -212,9 +201,9 @@ class MinimizeBase:
                 return copy.deepcopy(node)
 
             fields = {}
-            index = getattr(node, "_MinimizeBase__index", None)
+            node_id = id(node)
             for name, child in ast.iter_fields(node):
-                key = (index, name)
+                key = (node_id, name)
                 if key in replaced:
                     child = replaced[key]
                     fields[name] = (
@@ -225,17 +214,21 @@ class MinimizeBase:
                 elif isinstance(child, list):
                     fields[name] = rebuild_list(child, name)
                 else:
-                    if hasattr(child, "_MinimizeBase__index"):
-                        child = resolve(child.__index)
+                    if id(child) in self._nodes_by_id:
+                        child = resolve(id(child))
                         assert not isinstance(child, list)
                     fields[name] = rebuild(child)
 
-            # Build only surviving nodes. Keep locations, stable indices and
+            # Build only surviving nodes. Keep locations and
             # custom metadata, without sharing mutable state with the checker.
             result = type(node)(**fields)
             for name, value in vars(node).items():
                 if name not in node._fields:
                     setattr(result, name, copy.deepcopy(value))
+            if sys.version_info >= (3, 14) and isinstance(result, ast.Interpolation):
+                self._update_interpolation(
+                    result, self._interpolation_values.get(node_id)
+                )
             return result
 
         tmp_ast = rebuild(node)
@@ -265,36 +258,32 @@ class MinimizeBase:
     def get_current_tree(self, replaced):
         tree = self.get_ast(self.original_ast, replaced)
         ast.fix_missing_locations(tree)
-
-        if sys.version_info >= (3, 14):
-            for n in walk_children_first(tree):
-                if isinstance(n, ast.Interpolation):
-                    # Preserve original text, including invalid text under test,
-                    # until an edit changes the interpolation's value.
-                    original_value = self._interpolation_values.get(
-                        getattr(n, "_MinimizeBase__index", None)
-                    )
-                    if original_value == ast.dump(n.value):
-                        continue
-                    # https://github.com/python/cpython/issues/138774
-                    # Interpolation.str=None is supported since 3.14.1 / 3.15.0a2.
-                    if sys.version_info[:3] == (3, 14, 0):
-                        f_str = ast.JoinedStr(
-                            [
-                                ast.FormattedValue(
-                                    value=n.value, conversion=-1, format_spec=None
-                                )
-                            ]
-                        )
-                        f_str_repr = ast.unparse(f_str)
-                        if f_str_repr.startswith(("f'''", 'f"""')):
-                            n.str = f_str_repr[5:-4]  # strip f"""{...}"""
-                        else:
-                            n.str = f_str_repr[3:-2]  # strip f"{...}"
-                    else:
-                        setattr(n, "str", None)
-
         return tree
+
+    if sys.version_info >= (3, 14):
+
+        def _update_interpolation(self, node: ast.Interpolation, original_value):
+            # Preserve original text, including invalid text under test,
+            # until an edit changes the interpolation's value.
+            if original_value == ast.dump(node.value):
+                return
+            # https://github.com/python/cpython/issues/138774
+            # Interpolation.str=None is supported since 3.14.1 / 3.15.0a2.
+            if sys.version_info[:3] == (3, 14, 0):
+                f_str = ast.JoinedStr(
+                    [
+                        ast.FormattedValue(
+                            value=node.value, conversion=-1, format_spec=None
+                        )
+                    ]
+                )
+                f_str_repr = ast.unparse(f_str)
+                if f_str_repr.startswith(("f'''", 'f"""')):
+                    node.str = f_str_repr[5:-4]  # strip f"""{...}"""
+                else:
+                    node.str = f_str_repr[3:-2]  # strip f"{...}"
+            else:
+                setattr(node, "str", None)
 
     @staticmethod
     def nodes_of(tree):
@@ -336,28 +325,28 @@ class MinimizeBase:
         return valid_minimization
 
     def try_attr(self, node, attr_name, new_attr):
-        return self.try_with({(node.__index, attr_name): new_attr})
+        return self.try_with({(id(node), attr_name): new_attr})
 
     def try_node(self, old_node, new_node):
-        return self.try_with({old_node.__index: new_node})
+        return self.try_with({id(old_node): new_node})
 
     def try_without(self, nodes):
-        return self.try_with({n.__index: [] for n in nodes})
+        return self.try_with({id(n): [] for n in nodes})
 
     def try_none(self, node):
         if node is None:
             return True
-        return self.try_with({node.__index: None})
+        return self.try_with({id(node): None})
 
     def try_only(self, node, *children) -> bool:
         for child in children:
             if isinstance(child, list):
-                if self.try_with({node.__index: [c.__index for c in child]}):
+                if self.try_with({id(node): [id(c) for c in child]}):
                     return True
             elif child is None:
                 continue
             else:
-                if self.try_with({node.__index: child.__index}):
+                if self.try_with({id(node): id(child)}):
                     return True
         return False
 
