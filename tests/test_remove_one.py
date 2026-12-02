@@ -58,7 +58,13 @@ def node_weights(source):
         if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
             result = 0
         if isinstance(node, (ast.DictComp)):
-            result = -2
+            # Unpacking comprehensions ({**d for d in ds}, Python 3.15+)
+            # have only one expression instead of a key/value pair.
+            result = -1 if node.value is None else -2
+            if node.value is None:
+                # Expose missing unpacking reductions: replacing
+                # `{**0 for a in d}` with `a` must remove more than one unit.
+                result += 3
         if isinstance(node, ast.comprehension):
             # removing comrehension removes variable and iterable
             result = -1
@@ -102,6 +108,10 @@ def node_weights(source):
 
         if isinstance(node, (ast.Nonlocal, ast.Global)):
             result = len(node.names)
+
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            # Removing `lazy` is a separate single-step reduction.
+            result += int(bool(getattr(node, "is_lazy", False)))
 
         # match
         if sys.version_info >= (3, 10):

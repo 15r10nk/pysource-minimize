@@ -221,8 +221,24 @@ class MinimizeStructure(MinimizeBase):
                         return
 
             if isinstance(node, ast.DictComp):
-                if self.try_node(node, ast.Dict(keys=[node.key], values=[node.value])):
+                if node.value is None:
+                    # {**a for a in d} -> {**a}
+                    literal = ast.Dict(keys=[None], values=[node.key])
+                else:
+                    literal = ast.Dict(keys=[node.key], values=[node.value])
+                if self.try_node(node, literal):
                     return
+
+                if node.value is None:
+                    # {**a for a in d} -> {*a for a in d}
+                    if self.try_node(
+                        node,
+                        ast.SetComp(
+                            elt=ast.Starred(value=node.key, ctx=ast.Load()),
+                            generators=node.generators,
+                        ),
+                    ):
+                        return
 
             if isinstance(node, ast.ListComp):
                 if self.try_node(node, ast.List(elts=[node.elt], ctx=ast.Load())):
@@ -724,6 +740,8 @@ class MinimizeStructure(MinimizeBase):
                 return
 
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            if getattr(node, "is_lazy", False):
+                self.try_attr(node, "is_lazy", 0)
             self.minimize_list(node.names, lambda e: None, 1)
 
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
