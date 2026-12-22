@@ -1,4 +1,4 @@
-name: Weekly Cog Update
+name: Weekly Update
 
 on:
   schedule:
@@ -7,6 +7,7 @@ on:
 
 jobs:
   weekly-update:
+    if: github.event_name != 'schedule' || !github.event.repository.fork
     permissions:
       contents: write
       pull-requests: write
@@ -28,6 +29,7 @@ jobs:
 
     - name: Configure Git author
       run: |
+        git config --global url."https://github.com/".insteadOf "git@github.com:"
         git config user.name 'github-actions[bot]'
         git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
@@ -41,14 +43,18 @@ jobs:
         fi
 
     - name: Run cog update
+      shell: bash
       run: |
-        git ls-files -z -- '*.py' '*.md' | xargs -0 -r uv run --group cog cog -r
+        git ls-files -z --format='./%(path)' -- '*.md' |
+          xargs -0 -r uv run --group cog cog -r
         git add --all
         if ! git diff --cached --quiet; then
           git commit -m 'chore: regenerate cog content'
         fi
 
     - name: Update GitHub Actions
+      env:
+        GITHUB_TOKEN: ${{github.token}}
       run: |
         uvx gha-update
         git add --all
