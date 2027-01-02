@@ -84,7 +84,7 @@ def arguments(
 class MinimizeBase:
     allow_multiple_mappings = False
 
-    def __init__(self, original_ast, checker, progress_callback):
+    def __init__(self, original_ast, checker, progress_callback, retries=0):
         self.checker = checker
         self.progress_callback = progress_callback
         self.stop = False
@@ -142,7 +142,7 @@ class MinimizeBase:
 
         try:
             initial_tree = self.get_ast(self.original_ast)
-            if not self.checker(initial_tree):
+            if not any(self.checker(initial_tree) for _ in range(max(retries, 0) + 1)):
                 raise CouldNotMinimize("checker return False: nothing to minimize here")
 
             self.minimize_stmt(self.original_ast)

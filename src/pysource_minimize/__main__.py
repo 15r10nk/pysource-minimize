@@ -73,8 +73,15 @@ def escape_markdown(s: str) -> str:
     is_flag=True,
     help="format the file with black to provide better output for complex files",
 )
+@click.option(
+    "--retries",
+    default=1,
+    show_default=True,
+    type=click.IntRange(min=0),
+    help="number of retries when the bug does not reproduce",
+)
 @click.argument("cmd", nargs=-1)
-def main(cmd, files, dirs, track, write_back, format):
+def main(cmd, files, dirs, track, write_back, format, retries):
     if not files and not dirs:
         print("either --dir or --file is required")
         exit(1)
@@ -88,7 +95,7 @@ def main(cmd, files, dirs, track, write_back, format):
         result = sp.run(cmd, capture_output=True)
         return track in (result.stdout.decode() + result.stderr.decode())
 
-    if not is_on_track():
+    if not any(is_on_track() for _ in range(retries + 1)):
         print("I don't know what you want to minimize for.")
         print(
             f"'{track}' is not a string which in the stdout/stderr of '{' '.join(cmd)}'"
@@ -250,7 +257,7 @@ def main(cmd, files, dirs, track, write_back, format):
         task = progress.add_task("minimize")
 
         try:
-            new_sources = minimize_all(original_sources, checker, retries=1)
+            new_sources = minimize_all(original_sources, checker, retries=retries)
         except KeyboardInterrupt:
             for path, original_source in original_sources.items():
                 path.write_text(original_source, encoding="utf-8")
