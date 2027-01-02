@@ -57,4 +57,24 @@ def test_minimize_all_raises_when_checker_stops_reproducing():
     with raises(
         snapshot("CouldNotMinimize: checker return False: nothing to minimize here")
     ):
-        minimize_all({Path("bug.py"): "x = 1"}, checker)
+        minimize_all({Path("bug.py"): "x = 1"}, checker, retries=0)
+
+
+def test_minimize_all_flaky_checker():
+    calls = 0
+
+    def checker(sources, current_file):
+        nonlocal calls
+        calls += 1
+        source = sources.get(Path("bug.py"))
+        return source is not None and "bug" in source and calls % 2 == 0
+
+    files = {
+        Path("bug.py"): "x = 1\ny = 'bug'\n",
+        Path("unused.py"): "z = 2\n",
+    }
+
+    assert minimize_all(files, checker, retries=1) == {
+        Path("bug.py"): '"""bug"""',
+        Path("unused.py"): None,
+    }

@@ -253,3 +253,33 @@ original files restored
                 {"-w": {"bug.py": "print('a' + 'aa')"}, """""": "<unchanged>"}
             )[key],
         )
+
+
+def test_cli_retries_flaky():
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        Path("state.txt").write_text("0")
+        Path("runner.py").write_text(
+            "from pathlib import Path\n"
+            "import bug\n"
+            "n = int(Path('state.txt').read_text()) + 1\n"
+            "Path('state.txt').write_text(str(n))\n"
+            "if n % 2 == 0:\n"
+            "    print('FLAKY_BUG')\n"
+        )
+        Path("bug.py").write_text("x = 1\nprint('hello')\n")
+
+        result = runner.invoke(
+            main,
+            [
+                "--file=bug.py",
+                "--retries=2",
+                "--track",
+                "FLAKY_BUG",
+                "--",
+                sys.executable,
+                "runner.py",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "The minimized code is:" in result.output
